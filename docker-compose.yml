@@ -1,0 +1,9 @@
+services:
+  wearlevel:
+    build: .
+    image: static-wearlevel-demo
+    ports:
+      - "8000:8000"
+    environment:
+      PYTHONUNBUFFERED: "1"
+    restart: unless-stopped

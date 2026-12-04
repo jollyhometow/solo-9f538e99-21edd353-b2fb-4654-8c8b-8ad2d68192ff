@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>静态磨损均衡演练</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+<header>
+  <div>
+    <h1>静态磨损均衡演练</h1>
+    <p class="sub">冷数据长期占据低磨损块。填写最小擦除次数差，把冷数据页整体搬到高磨损空块；搬齐才切换逻辑页映射并擦空源块。</p>
+  </div>
+  <button id="resetBtn" class="ghost danger">重置演练</button>
+</header>
+
+<main>
+  <section class="stats" id="stats"></section>
+
+  <div class="two-col">
+    <section class="card">
+      <h2>1. 冷数据搬移</h2>
+      <p class="hint">合格条件：源块 = 低磨损冷数据块且有有效页；目标块 = 完全空的块，且擦除次数差 ≥ 阈值。优先选擦除次数最低的源块、最高的目标块。</p>
+      <div class="row">
+        <label for="threshold">最小擦除次数差</label>
+        <input id="threshold" type="number" min="0" max="255" value="20">
+        <button id="migrateBtn">执行搬移</button>
+      </div>
+      <div class="row">
+        <span class="fault-badge" id="faultBadge">故障未启用</span>
+        <label class="check"><input id="faultToggle" type="checkbox"> 模拟搬页失败</label>
+        <label for="faultPage" class="inline">失败于第</label>
+        <input id="faultPage" type="number" min="1" max="{{ block_size }}" value="2" class="narrow">
+        <span>页</span>
+      </div>
+      <p class="hint">故障启用后，执行搬移只做暂存；中途失败会丢弃暂存页，原映射/数据/擦除次数不变。再解除故障、点“解除故障并重试”即可。</p>
+      <div class="row">
+        <button id="retryBtn" class="secondary">解除故障并重试</button>
+      </div>
+      <div class="result" id="migrateResult"></div>
+    </section>
+
+    <section class="card">
+      <h2>2. 逻辑页读写</h2>
+      <p class="hint">逻辑页经映射落到具体物理位置。覆盖写会令旧物理页失效，并在所属池中追加新页。</p>
+      <div class="row">
+        <label for="lpn">逻辑页 L</label>
+        <input id="lpn" type="number" min="0" value="1" class="narrow">
+        <button id="readBtn" class="secondary">读取</button>
+      </div>
+      <div class="row grow">
+        <input id="content" type="text" maxlength="120" placeholder="写入内容（最多 120 字符）">
+        <label class="check"><input id="coldWrite" type="checkbox"> 作为冷数据写入</label>
+        <button id="writeBtn">写入</button>
+      </div>
+      <div class="result" id="writeResult"></div>
+    </section>
+  </div>
+
+  <section class="card">
+    <h2>物理块视图 <span class="hint inline">每块 {{ block_size }} 页 · 顺序追加写 · 擦除次数仅在擦块时 +1</span></h2>
+    <div class="legend">
+      <span><i class="cell valid cold"></i>有效冷数据</span>
+      <span><i class="cell valid normal"></i>有效普通数据</span>
+      <span><i class="cell obsolete"></i>无效页（等待擦除）</span>
+      <span><i class="cell staged"></i>搬移暂存（未提交）</span>
+      <span><i class="cell free"></i>空闲页</span>
+    </div>
+    <div class="blocks" id="blocks"></div>
+  </section>
+
+  <div class="two-col">
+    <section class="card">
+      <h2>逻辑页映射</h2>
+      <table class="table">
+        <thead><tr><th>逻辑页</th><th>内容</th><th>实际位置</th><th>类型</th></tr></thead>
+        <tbody id="logicalBody"></tbody>
+      </table>
+    </section>
+    <section class="card">
+      <h2>事件日志</h2>
+      <ul class="events" id="events"></ul>
+    </section>
+  </div>
+</main>
+<footer>Flask + 内存模型 · 数据仅用于演练，刷新服务进程后保留于内存</footer>
+<script src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
+</html>
