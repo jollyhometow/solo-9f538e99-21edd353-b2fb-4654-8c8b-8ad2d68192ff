@@ -10,7 +10,7 @@
 <header>
   <div>
     <h1>静态磨损均衡演练</h1>
-    <p class="sub">冷数据长期占据低磨损块。填写最小擦除次数差，把冷数据页整体搬到高磨损空块；搬齐才切换逻辑页映射并擦空源块。</p>
+    <p class="sub">冷数据长期占据低磨损块。填写最小擦除次数差，把冷数据页整体搬到高磨损空块；搬齐才切换逻辑页映射并擦空源块。每个块另设单块擦除上限：耗尽块禁止再擦，但有效页仍可读、空页仍可写。</p>
   </div>
   <button id="resetBtn" class="ghost danger">重置演练</button>
 </header>
@@ -18,10 +18,28 @@
 <main>
   <section class="stats" id="stats"></section>
 
+  <section class="card rule-card">
+    <h2>擦除上限与耗尽规则 <span class="hint inline">每块最多擦除 N 次 · 剩余可擦 = N − 已擦 · 可写空页 = 块内空闲页</span></h2>
+    <div class="row limit-row">
+      <label for="eraseLimit">单块擦除上限</label>
+      <input id="eraseLimit" type="number" min="1" max="10000" value="64" class="narrow">
+      <span class="unit">次/块（对 10 个块统一生效）</span>
+      <button id="eraseLimitBtn">应用上限</button>
+      <span id="limitResult" class="limit-msg"></span>
+    </div>
+    <ul class="rules">
+      <li>每个物理块卡片显示 <b>擦除 x/N</b>、<b>剩余可擦次数</b> 与 <b>可写空页</b>，并用进度条标出磨损比例；剩余 1 次标“最后一次”，已到上限标“已耗尽·禁擦”。</li>
+      <li>达到上限的块<b>不能再被擦除</b>，但其中的有效页仍可正常读取。本演练采用的规则是：<b>耗尽块的空闲页（包括一次擦除恰好到上限时擦出的 8 个空页）仍可继续追加写入</b>，即“空页继续使用、只停用擦除”。</li>
+      <li>写入需要回收时，逐个评估零有效页候选：已耗尽的候选直接跳过并<b>继续找下一个合格块</b>；若一次回收会把块擦到上限，先按擦后的规则判断它能否接住这笔写入——按上述规则，擦后该块仍有 8 个可写空页，因此允许这最后一次擦除并把本笔写入落入该块。</li>
+      <li>冷数据搬移在提交阶段要擦除源块一次，所以<b>剩余可擦为 0 的耗尽源块不参与筛选</b>；首选候选不可用就继续找合格的源块/目标组合。</li>
+      <li>若最终无法写入或搬移，操作整体不生效：<b>原逻辑映射与所有擦除计数保留</b>，页面结果区与事件日志会说明具体原因（哪些块耗尽、差多少、缺多少页）。</li>
+    </ul>
+  </section>
+
   <div class="two-col">
     <section class="card">
       <h2>1. 冷数据搬移</h2>
-      <p class="hint">合格条件：源块 = 低磨损冷数据块且有有效页；目标块 = 完全空的块，且擦除次数差 ≥ 阈值。优先选擦除次数最低的源块、最高的目标块。</p>
+      <p class="hint">合格条件：源块 = 低磨损冷数据块且有有效页、<b>剩余可擦 ≥ 1</b>（提交时要擦源块）；目标块 = 完全空的块，且擦除次数差 ≥ 阈值、目标空闲页 ≥ 源有效页。优先选擦除次数最低的源块、最高的目标块；耗尽源块自动跳过并继续找合格组合。</p>
       <div class="row">
         <label for="threshold">最小擦除次数差</label>
         <input id="threshold" type="number" min="0" max="255" value="20">
@@ -59,13 +77,15 @@
   </div>
 
   <section class="card">
-    <h2>物理块视图 <span class="hint inline">每块 {{ block_size }} 页 · 顺序追加写 · 擦除次数仅在擦块时 +1</span></h2>
+    <h2>物理块视图 <span class="hint inline">每块 {{ block_size }} 页 · 顺序追加写 · 擦除次数仅在擦块时 +1 · 卡片显示剩余可擦次数与可写空页</span></h2>
     <div class="legend">
       <span><i class="cell valid cold"></i>有效冷数据</span>
       <span><i class="cell valid normal"></i>有效普通数据</span>
       <span><i class="cell obsolete"></i>无效页（等待擦除）</span>
       <span><i class="cell staged"></i>搬移暂存（未提交）</span>
-      <span><i class="cell free"></i>空闲页</span>
+      <span><i class="cell free"></i>空闲页（可写空页）</span>
+      <span><i class="cap-swatch exhausted"></i>已耗尽·禁擦（空页仍可写）</span>
+      <span><i class="cap-swatch last"></i>仅剩 1 次擦除</span>
     </div>
     <div class="blocks" id="blocks"></div>
   </section>

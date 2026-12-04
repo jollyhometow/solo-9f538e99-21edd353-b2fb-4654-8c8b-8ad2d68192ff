@@ -26,6 +26,10 @@ function renderStats(stats) {
     ["其中冷数据", stats.cold_count],
     ["冷数据池空闲页", stats.cold_free],
     ["各块擦除次数合计", stats.total_erase],
+    ["单块擦除上限", `${stats.erase_limit} 次`],
+    ["已耗尽块", stats.exhausted_blocks],
+    ["剩余可擦合计", stats.erase_remaining_total],
+    ["可写空页合计", stats.writable_free_total],
     ["本次搬页数", stats.last_moved ?? "—"],
     ["累计搬页数", stats.total_moved],
     ["物理写入累计", stats.physical_writes],
@@ -42,6 +46,16 @@ function pageTitle(p) {
   return `p${p.index} · ${kind}${cold} L${p.lpn}\n${p.content}\n写入序号 ${p.write_seq ?? "—"}`;
 }
 
+function capBadge(b) {
+  if (b.cap_state === "exhausted") {
+    return `<span class="badge exhausted" title="擦除次数已达上限：禁止再擦除；有效页仍可读，空闲页仍可写">已耗尽·禁擦</span>`;
+  }
+  if (b.cap_state === "last") {
+    return `<span class="badge last" title="只剩最后一次擦除；回收擦到上限后按规则空页仍可写">仅剩 1 次</span>`;
+  }
+  return "";
+}
+
 function renderBlocks(blocks, size) {
   const box = document.getElementById("blocks");
   box.innerHTML = blocks.map((b) => {
@@ -53,12 +67,20 @@ function renderBlocks(blocks, size) {
     const poolBadge = b.pool === "cold"
       ? `<span class="badge cold">冷数据池</span>`
       : `<span class="badge normal">普通池</span>`;
-    return `<div class="block ${b.pool === "cold" ? "cold-pool" : ""}">
-      <header><h3>${b.id}</h3>${poolBadge}</header>
+    const capPct = Math.round((b.cap_progress || 0) * 100);
+    return `<div class="block ${b.pool === "cold" ? "cold-pool" : ""} cap-${esc(b.cap_state)}">
+      <header><h3>${b.id}</h3><span class="badges">${poolBadge}${capBadge(b)}</span></header>
       <div class="meta">${esc(b.note)}</div>
+      <div class="cap-line">
+        <span class="erase">擦除 ${b.erase}/${b.erase_limit}</span>
+        <span class="cap-remain ${esc(b.cap_state)}">剩余可擦 ${b.erase_remaining}</span>
+        <span class="cap-free">可写空页 ${b.writable_free}</span>
+      </div>
+      <div class="cap-bar" title="擦除磨损进度 ${capPct}%（${b.erase}/${b.erase_limit}）">
+        <i class="${esc(b.cap_state)}" style="width:${capPct}%"></i>
+      </div>
       <div class="pages">${pages}</div>
       <div class="meta" style="margin-top:8px">
-        <span class="erase">擦除 ${b.erase}</span> ·
         有效 ${b.valid} · 无效 ${b.obsolete} · 空闲 ${b.free}
       </div>
     </div>`;
@@ -96,6 +118,11 @@ function renderFault(fault) {
   badge.className = "fault-badge" + (fault.enabled ? " on" : "");
 }
 
+function renderLimit(state) {
+  const input = document.getElementById("eraseLimit");
+  if (!input.dataset.touched) input.value = state.erase_limit;
+}
+
 function renderMigration(m) {
   if (!m) return;
   const kind = m.status === "success" ? "ok" : m.status === "none" ? "warn" : "err";
@@ -112,6 +139,7 @@ async function refresh() {
   renderLogical(state.logical_pages);
   renderEvents(state.events);
   renderFault(state.fault);
+  renderLimit(state);
   if (!document.getElementById("threshold").dataset.touched) {
     document.getElementById("threshold").value = state.threshold;
   }
@@ -127,6 +155,32 @@ document.getElementById("threshold").addEventListener("input", (e) => {
 });
 document.getElementById("lpn").addEventListener("input", (e) => {
   e.target.dataset.touched = "1";
+});
+document.getElementById("eraseLimit").addEventListener("input", (e) => {
+  e.target.dataset.touched = "1";
+});
+
+async function applyEraseLimit() {
+  const input = document.getElementById("eraseLimit");
+  const msg = document.getElementById("limitResult");
+  const limit = Number(input.value);
+  const { data } = await jpost("/api/erase-limit", { limit });
+  if (!data.ok) {
+    msg.textContent = `✗ ${data.error}`;
+    msg.className = "limit-msg err";
+    return;
+  }
+  input.dataset.touched = "";
+  input.value = data.erase_limit;
+  msg.textContent = data.exhausted.length
+    ? `✓ 上限已设为 ${data.erase_limit}；耗尽块：${data.exhausted.join("、")}（禁擦但空页可写）`
+    : `✓ 上限已设为 ${data.erase_limit} 次/块，各块剩余可擦次数已刷新`;
+  msg.className = "limit-msg ok";
+  await refresh();
+}
+document.getElementById("eraseLimitBtn").addEventListener("click", applyEraseLimit);
+document.getElementById("eraseLimit").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") applyEraseLimit();
 });
 document.getElementById("faultPage").addEventListener("input", () => {
   syncFault();
@@ -187,7 +241,12 @@ document.getElementById("writeBtn").addEventListener("click", async () => {
   const overwrite = data.overwrote
     ? `覆盖了 ${data.overwrote.block}/p${data.overwrote.page}（该页标记为无效）`
     : "首次写入";
-  setResult(out, `L${lpn} 写入成功 → ${data.block} / p${data.page}（${data.cold ? "冷数据" : "普通"}）\n${overwrite}，写入序号 ${data.write_seq}`, "ok");
+  const capLine = data.erase_limit != null
+    ? `\n落点块擦除 ${data.block_erase}/${data.erase_limit}，剩余可擦 ${data.erase_remaining} 次`
+      + (data.reclaimed ? "（本次写入触发了回收擦除）" : "")
+      + (data.cap_reached ? "；该块已到上限，此后禁擦、空页仍可写" : "")
+    : "";
+  setResult(out, `L${lpn} 写入成功 → ${data.block} / p${data.page}（${data.cold ? "冷数据" : "普通"}）\n${overwrite}，写入序号 ${data.write_seq}${capLine}`, "ok");
   await refresh();
 });
 
@@ -196,6 +255,8 @@ document.getElementById("resetBtn").addEventListener("click", async () => {
   await jpost("/api/reset", {});
   document.getElementById("threshold").dataset.touched = "";
   document.getElementById("lpn").dataset.touched = "";
+  document.getElementById("eraseLimit").dataset.touched = "";
+  document.getElementById("limitResult").textContent = "";
   document.getElementById("migrateResult").textContent = "";
   document.getElementById("writeResult").textContent = "";
   await refresh();

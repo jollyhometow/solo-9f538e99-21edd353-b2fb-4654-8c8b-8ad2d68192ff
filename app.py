@@ -90,6 +90,19 @@ def api_fault():
     return jsonify(result)
 
 
+@app.post("/api/erase-limit")
+def api_erase_limit():
+    payload = request.get_json(silent=True) or {}
+    try:
+        limit = _as_int(payload.get("limit"), "limit")
+    except ValueError as exc:
+        return _json_error(str(exc))
+    result = engine.set_erase_limit(limit)
+    if not result.get("ok"):
+        return _json_error(result["error"])
+    return jsonify(result)
+
+
 @app.post("/api/reset")
 def api_reset():
     engine.reset()
